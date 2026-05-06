@@ -1,0 +1,589 @@
+import json
+import os
+import threading
+import tkinter as tk
+import winsound
+from datetime import date, datetime, timedelta
+from tkinter import messagebox
+
+import psutil
+import win32com.client
+import win32gui
+import win32process
+
+# ── Paths ──────────────────────────────────────────────────────────────────────
+BASE_DIR       = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE      = os.path.join(BASE_DIR, "gaming_data.json")
+PROCESSES_FILE = os.path.join(BASE_DIR, "gaming_processes.json")
+
+# ── Constants ──────────────────────────────────────────────────────────────────
+NOTIFY_INTERVAL = 30 * 60
+SNOOZE_DURATION = 10 * 60
+AUTO_POLL_MS    = 10_000
+
+_DEFAULT_GAME_PROCESSES = {
+    "cs2.exe":         "CS2",
+    "trackmania.exe":  "Trackmania",
+    "hearthstone.exe": "Hearthstone",
+    "druidstone.exe":  "Druidstone",
+}
+
+BROWSER_PROCESSES = {"chrome.exe", "msedge.exe", "firefox.exe"}
+BROWSER_KEYWORDS  = {
+    "geoguessr": ["geoguessr"],
+    "youtube":   ["youtube"],
+    "reddit":    ["reddit"],
+}
+
+# ── Colors & fonts ─────────────────────────────────────────────────────────────
+BG        = "#1a1a2e"
+BG2       = "#16213e"
+BG_NOTIF  = "#1e1200"
+C_DIM     = "#505070"
+C_DIMMER  = "#303050"
+C_WHITE   = "#f0f0ff"
+C_GAME    = "#00d4ff"
+C_YT      = "#ff4444"
+C_REDDIT  = "#ff6314"
+C_WARN    = "#ffaa00"
+
+F_DATE     = ("Segoe UI", 11)
+F_TIMER    = ("Courier New", 46, "bold")
+F_BTN      = ("Segoe UI", 14, "bold")
+F_STATUS   = ("Segoe UI", 10)
+F_AUTO     = ("Segoe UI", 9)
+F_NOTIF    = ("Segoe UI", 12, "bold")
+F_WEEK_H   = ("Segoe UI", 9, "bold")
+F_WEEK     = ("Segoe UI", 10)
+F_GAME_SUB = ("Segoe UI", 9)
+
+
+# ── Game process config ────────────────────────────────────────────────────────
+def load_game_processes() -> dict[str, str]:
+    if os.path.exists(PROCESSES_FILE):
+        try:
+            with open(PROCESSES_FILE, "r") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, IOError):
+            pass
+    save_game_processes(_DEFAULT_GAME_PROCESSES)
+    return dict(_DEFAULT_GAME_PROCESSES)
+
+
+def save_game_processes(procs: dict[str, str]) -> None:
+    with open(PROCESSES_FILE, "w") as f:
+        json.dump(procs, f, indent=2)
+
+
+# ── Data helpers ───────────────────────────────────────────────────────────────
+def _week_dates() -> list[date]:
+    today  = date.today()
+    monday = today - timedelta(days=today.weekday())
+    return [monday + timedelta(days=i) for i in range(7)]
+
+
+def _past_week_groups() -> list[list[date]]:
+    today  = date.today()
+    monday = today - timedelta(days=today.weekday())
+    return [
+        [monday - timedelta(weeks=w) + timedelta(days=i) for i in range(7)]
+        for w in range(1, 5)
+    ]
+
+
+def load_data() -> dict:
+    if os.path.exists(DATA_FILE):
+        try:
+            with open(DATA_FILE, "r") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, IOError):
+            pass
+    return {}
+
+
+def save_data(data: dict) -> None:
+    cutoff = (date.today() - timedelta(weeks=5)).isoformat()
+    pruned = {k: v for k, v in data.items() if k >= cutoff}
+    with open(DATA_FILE, "w") as f:
+        json.dump(pruned, f, indent=2)
+
+
+def _gaming_total(day_data: dict) -> int:
+    total = sum(v for k, v in day_data.items() if k.startswith("game:"))
+    total += day_data.get("gaming", 0)
+    total += day_data.get("geoguessr", 0)
+    return total
+
+
+def _gaming_games(day_data: dict) -> list[tuple[str, int]]:
+    games = [(k[5:], v) for k, v in day_data.items() if k.startswith("game:") and v > 0]
+    geo = day_data.get("geoguessr", 0)
+    if geo > 0:
+        games.append(("Geoguessr", geo))
+    legacy = day_data.get("gaming", 0)
+    if legacy > 0:
+        games.append(("Gaming", legacy))
+    return sorted(games, key=lambda x: -x[1])
+
+
+# ── Formatting ─────────────────────────────────────────────────────────────────
+def fmt_timer(s: int) -> str:
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{sec:02d}"
+
+
+def fmt_duration(s: int) -> str:
+    if s <= 0:
+        return "—"
+    h, rem = divmod(s, 3600)
+    m, _   = divmod(rem, 60)
+    if h:
+        return f"{h}h {m:02d}m"
+    if m:
+        return f"{m}m"
+    return f"{s}s"
+
+
+# ── Startup shortcut ───────────────────────────────────────────────────────────
+def _ensure_startup_shortcut() -> None:
+    startup_dir   = os.path.join(
+        os.environ["APPDATA"],
+        "Microsoft", "Windows", "Start Menu", "Programs", "Startup",
+    )
+    shortcut_path = os.path.join(startup_dir, "Gaming Clock.lnk")
+    if os.path.exists(shortcut_path):
+        return
+    vbs_path = os.path.join(BASE_DIR, "Gaming Clock.vbs")
+    shell    = win32com.client.Dispatch("WScript.Shell")
+    lnk      = shell.CreateShortcut(shortcut_path)
+    lnk.TargetPath       = vbs_path
+    lnk.WorkingDirectory = BASE_DIR
+    lnk.save()
+
+
+# ── App ────────────────────────────────────────────────────────────────────────
+class GamingClock:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("Gaming Clock")
+        self.root.configure(bg=BG)
+        self.root.resizable(False, False)
+
+        self.data: dict           = load_data()
+        self.game_processes: dict = load_game_processes()
+        self.active: str | None   = None
+        self.elapsed: int         = 0
+        self.next_notify: int     = NOTIFY_INTERVAL
+        self._job                 = None
+        self._notif_shown: bool   = False
+        self._last_detected: str | None = None
+
+        self._build_ui()
+        self._refresh_week()
+        self._tick_date()
+        self._auto_poll()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ── Build UI ───────────────────────────────────────────────────────────────
+    def _build_ui(self) -> None:
+        p = dict(bg=BG)
+
+        # Date
+        self.lbl_date = tk.Label(self.root, font=F_DATE, fg=C_DIM, **p)
+        self.lbl_date.pack(pady=(20, 2))
+
+        # Timer
+        self.lbl_timer = tk.Label(self.root, text="00:00:00",
+                                  font=F_TIMER, fg=C_WHITE, **p)
+        self.lbl_timer.pack(pady=(0, 14))
+
+        # Detected category display
+        self.lbl_detected = tk.Label(self.root, text="● idle",
+                                     font=F_BTN, fg=C_DIM, **p)
+        self.lbl_detected.pack(pady=(0, 4))
+
+        # Session status line
+        self.lbl_status = tk.Label(self.root, text="", font=F_STATUS, fg=C_DIM, **p)
+        self.lbl_status.pack(pady=(2, 4))
+
+        # Notification bar — not packed until triggered
+        self.frm_notif = tk.Frame(self.root, bg=BG_NOTIF)
+
+        self.lbl_notif = tk.Label(
+            self.frm_notif, text="", font=F_NOTIF, fg=C_WARN, bg=BG_NOTIF
+        )
+        self.lbl_notif.pack(pady=(14, 6))
+
+        nb = tk.Frame(self.frm_notif, bg=BG_NOTIF)
+        nb.pack(pady=(0, 14))
+
+        tk.Button(
+            nb, text="  Stop  ", font=F_BTN,
+            bg="#882222", fg=C_WHITE, activebackground="#aa3333",
+            relief="flat", cursor="hand2",
+            command=self._stop,
+        ).grid(row=0, column=0, padx=12)
+
+        tk.Button(
+            nb, text="  Snooze +10m  ", font=F_BTN,
+            bg="#224488", fg=C_WHITE, activebackground="#3366aa",
+            relief="flat", cursor="hand2",
+            command=self._snooze,
+        ).grid(row=0, column=1, padx=12)
+
+        # Divider
+        tk.Frame(self.root, height=1, bg="#2a2a4a").pack(fill="x", padx=24, pady=(16, 10))
+
+        # Week header with Manage Games link
+        hdr = tk.Frame(self.root, **p)
+        hdr.pack(fill="x", padx=36)
+        tk.Label(hdr, text="THIS WEEK", font=F_WEEK_H, fg=C_DIM, **p).pack(side="left")
+        tk.Button(
+            hdr, text="⚙ Configure", font=F_AUTO,
+            bg=BG2, fg=C_DIM, activebackground="#2a2a4a", activeforeground=C_WHITE,
+            relief="flat", bd=0, cursor="hand2", padx=8, pady=4,
+            command=self._manage_games,
+        ).pack(side="right")
+
+        # Week grid
+        self.frm_week = tk.Frame(self.root, **p)
+        self.frm_week.pack(fill="x", padx=36, pady=(8, 8))
+
+        # Past weeks button
+        tk.Button(
+            self.root, text="Past 4 Weeks ▸", font=F_AUTO,
+            bg=BG, fg=C_DIM, activebackground=BG2, activeforeground=C_WHITE,
+            relief="flat", bd=0, cursor="hand2",
+            command=self._open_history,
+        ).pack(pady=(0, 18))
+
+    # ── Auto-detection ─────────────────────────────────────────────────────────
+    def _detect_category(self) -> str | None:
+        try:
+            hwnd      = win32gui.GetForegroundWindow()
+            _, pid    = win32process.GetWindowThreadProcessId(hwnd)
+            proc_name = psutil.Process(pid).name().lower()
+            game_name = self.game_processes.get(proc_name)
+            if game_name:
+                return f"game:{game_name}"
+            if proc_name in BROWSER_PROCESSES:
+                title = win32gui.GetWindowText(hwnd).lower()
+                for cat, keywords in BROWSER_KEYWORDS.items():
+                    if any(kw in title for kw in keywords):
+                        return cat
+        except Exception:
+            pass
+        return None
+
+    def _auto_poll(self) -> None:
+        detected = self._detect_category()
+        self._update_auto_label(detected)
+        if detected != self.active and detected == self._last_detected:
+            if self.active:
+                self._stop()
+            if detected:
+                self._start(detected)
+        self._last_detected = detected
+        self.root.after(AUTO_POLL_MS, self._auto_poll)
+
+    def _update_auto_label(self, detected: str | None) -> None:
+        if detected and detected.startswith("game:"):
+            self.lbl_detected.config(text=f"● {detected[5:]}", fg=C_GAME)
+            return
+        text, color = {
+            "youtube":   ("● YouTube",   C_YT),
+            "reddit":    ("● Reddit",    C_REDDIT),
+            "geoguessr": ("● Geoguessr", C_GAME),
+        }.get(detected, ("● idle", C_DIM))
+        self.lbl_detected.config(text=text, fg=color)
+
+    # ── Timer logic ────────────────────────────────────────────────────────────
+    def _start(self, category: str) -> None:
+        self.active       = category
+        self.elapsed      = 0
+        self.next_notify  = NOTIFY_INTERVAL
+        self._notif_shown = False
+        self._hide_notif()
+        if category.startswith("game:"):
+            color = C_GAME
+            name  = category[5:]
+        else:
+            color = {"youtube": C_YT, "reddit": C_REDDIT}.get(category, C_GAME)
+            name  = {"youtube": "YouTube", "reddit": "Reddit", "geoguessr": "Geoguessr"}.get(category, "Gaming")
+        self.lbl_status.config(text=f"{name} session running…", fg=color)
+        self._tick()
+
+    def _tick(self) -> None:
+        self.elapsed += 1
+        self.lbl_timer.config(text=fmt_timer(self.elapsed))
+        if self.elapsed >= self.next_notify:
+            self._notify()
+        self._job = self.root.after(1000, self._tick)
+
+    def _notify(self) -> None:
+        if self._notif_shown:
+            return
+        self._notif_shown = True
+        threading.Thread(target=self._play_sound, daemon=True).start()
+        minutes = self.next_notify // 60
+        self.lbl_notif.config(text=f"  {minutes} minutes elapsed — time for a break?  ")
+        self.frm_notif.pack_forget()
+        self.frm_notif.pack(fill="x", padx=20, pady=6, after=self.lbl_status)
+
+    @staticmethod
+    def _play_sound() -> None:
+        try:
+            for freq, dur in [(880, 160), (1100, 160), (880, 160), (1320, 300)]:
+                winsound.Beep(freq, dur)
+        except Exception:
+            pass
+
+    def _stop(self) -> None:
+        if self._job:
+            self.root.after_cancel(self._job)
+            self._job = None
+
+        if self.active and self.elapsed > 0:
+            today = date.today().isoformat()
+            self.data.setdefault(today, {})
+            self.data[today][self.active] = (
+                self.data[today].get(self.active, 0) + self.elapsed
+            )
+            save_data(self.data)
+
+        self.active       = None
+        self.elapsed      = 0
+        self._notif_shown = False
+        self.lbl_timer.config(text="00:00:00")
+        self.lbl_status.config(text="")
+        self._hide_notif()
+        self._refresh_week()
+
+    def _snooze(self) -> None:
+        self._notif_shown = False
+        self._hide_notif()
+        self.next_notify = self.elapsed + SNOOZE_DURATION
+
+    def _hide_notif(self) -> None:
+        self.frm_notif.pack_forget()
+
+    # ── Week view ──────────────────────────────────────────────────────────────
+    def _render_day_rows(self, frm: tk.Frame, row: int, d: date, is_today: bool) -> int:
+        ds      = d.isoformat()
+        day_d   = self.data.get(ds, {})
+        g_total = _gaming_total(day_d)
+        y_s     = day_d.get("youtube", 0)
+        r_s     = day_d.get("reddit",  0)
+        fg_day  = C_WHITE if is_today else C_DIM
+        day_txt = d.strftime("%a %b %d") + ("  ◀" if is_today else "")
+        p       = dict(bg=BG)
+
+        tk.Label(frm, text=day_txt, font=F_WEEK, fg=fg_day,
+                 **p, anchor="w").grid(row=row, column=0, sticky="w", pady=2)
+        tk.Label(frm, text=fmt_duration(g_total), font=F_WEEK,
+                 fg=C_GAME   if g_total else C_DIMMER, **p,
+                 anchor="e").grid(row=row, column=1, sticky="e", pady=2)
+        tk.Label(frm, text=fmt_duration(y_s), font=F_WEEK,
+                 fg=C_YT     if y_s else C_DIMMER, **p,
+                 anchor="e").grid(row=row, column=2, sticky="e", pady=2)
+        tk.Label(frm, text=fmt_duration(r_s), font=F_WEEK,
+                 fg=C_REDDIT if r_s else C_DIMMER, **p,
+                 anchor="e").grid(row=row, column=3, sticky="e", pady=2)
+        row += 1
+
+        for game_name, secs in _gaming_games(day_d):
+            tk.Label(frm, text=f"  ↳ {game_name}", font=F_GAME_SUB,
+                     fg=C_DIM, **p, anchor="w").grid(
+                         row=row, column=0, sticky="w", pady=0)
+            tk.Label(frm, text=fmt_duration(secs), font=F_GAME_SUB,
+                     fg=C_DIMMER, **p, anchor="e").grid(
+                         row=row, column=1, sticky="e", pady=0)
+            row += 1
+
+        return row
+
+    def _refresh_week(self) -> None:
+        for w in self.frm_week.winfo_children():
+            w.destroy()
+
+        today = date.today()
+        p     = dict(bg=BG)
+
+        tk.Label(self.frm_week, text="", **p, width=14, anchor="w").grid(row=0, column=0)
+        tk.Label(self.frm_week, text="Gaming",  font=F_WEEK_H, fg=C_GAME,   **p,
+                 width=9, anchor="e").grid(row=0, column=1)
+        tk.Label(self.frm_week, text="YouTube", font=F_WEEK_H, fg=C_YT,    **p,
+                 width=9, anchor="e").grid(row=0, column=2)
+        tk.Label(self.frm_week, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
+                 width=9, anchor="e").grid(row=0, column=3)
+
+        row = 1
+        for d in _week_dates():
+            row = self._render_day_rows(self.frm_week, row, d, d == today)
+
+    # ── History popup ──────────────────────────────────────────────────────────
+    def _open_history(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Past 4 Weeks")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+
+        p = dict(bg=BG)
+        tk.Label(win, text="PAST 4 WEEKS", font=F_WEEK_H, fg=C_DIM, **p).pack(pady=(18, 4))
+
+        frm = tk.Frame(win, **p)
+        frm.pack(fill="x", padx=36, pady=(4, 20))
+
+        row = 0
+        for week_dates in _past_week_groups():
+            week_start = week_dates[0].strftime("%b %d")
+            week_end   = week_dates[-1].strftime("%b %d")
+            tk.Label(frm, text=f"{week_start} – {week_end}", font=F_WEEK_H,
+                     fg=C_WHITE, **p).grid(row=row, column=0, columnspan=4,
+                                           sticky="w", pady=(10, 2))
+            row += 1
+
+            tk.Label(frm, text="", **p, width=14, anchor="w").grid(row=row, column=0)
+            tk.Label(frm, text="Gaming",  font=F_WEEK_H, fg=C_GAME,   **p,
+                     width=9, anchor="e").grid(row=row, column=1)
+            tk.Label(frm, text="YouTube", font=F_WEEK_H, fg=C_YT,     **p,
+                     width=9, anchor="e").grid(row=row, column=2)
+            tk.Label(frm, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
+                     width=9, anchor="e").grid(row=row, column=3)
+            row += 1
+
+            for d in week_dates:
+                row = self._render_day_rows(frm, row, d, False)
+
+            tk.Frame(frm, height=1, bg="#2a2a4a").grid(
+                row=row, column=0, columnspan=4, sticky="ew", pady=(6, 2))
+            row += 1
+
+    # ── Manage games dialog ────────────────────────────────────────────────────
+    def _manage_games(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Manage Games")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+
+        p = dict(bg=BG)
+        tk.Label(win, text="GAME PROCESSES", font=F_WEEK_H, fg=C_DIM, **p).pack(pady=(18, 6))
+
+        frm_browser = tk.Frame(win, bg=BG2)
+        frm_browser.pack(fill="x", padx=24, pady=(0, 12))
+        tk.Label(frm_browser, text="Browser games (auto-detected by page title)",
+                 font=F_AUTO, fg=C_DIM, bg=BG2).pack(anchor="w", padx=8, pady=(6, 2))
+        tk.Label(frm_browser, text="  geoguessr.com  →  Geoguessr",
+                 font=F_WEEK, fg=C_GAME, bg=BG2).pack(anchor="w", padx=8, pady=(0, 6))
+
+        frm_list = tk.Frame(win, bg=BG2)
+        frm_list.pack(fill="both", padx=24, pady=(0, 10))
+
+        listbox = tk.Listbox(
+            frm_list, font=F_WEEK, bg=BG2, fg=C_WHITE,
+            selectbackground="#224488", selectforeground=C_WHITE,
+            relief="flat", bd=0, height=8, width=36,
+            activestyle="none",
+        )
+        listbox.pack(side="left", fill="both")
+
+        scrollbar = tk.Scrollbar(frm_list, orient="vertical", command=listbox.yview)
+        scrollbar.pack(side="right", fill="y")
+        listbox.configure(yscrollcommand=scrollbar.set)
+
+        def _reload_list() -> None:
+            listbox.delete(0, tk.END)
+            for exe, name in sorted(self.game_processes.items()):
+                listbox.insert(tk.END, f"{exe}  →  {name}")
+
+        _reload_list()
+
+        # Add fields
+        frm_add = tk.Frame(win, **p)
+        frm_add.pack(fill="x", padx=24, pady=(0, 10))
+
+        tk.Label(frm_add, text="Game name:", font=F_AUTO, fg=C_DIM, **p).grid(
+            row=0, column=0, sticky="w")
+        ent_name = tk.Entry(frm_add, font=F_WEEK, bg=BG2, fg=C_WHITE,
+                            insertbackground=C_WHITE, relief="flat", width=14)
+        ent_name.grid(row=0, column=1, padx=(4, 12), ipady=3)
+
+        tk.Label(frm_add, text="Process (.exe):", font=F_AUTO, fg=C_DIM, **p).grid(
+            row=0, column=2, sticky="w")
+        ent_exe = tk.Entry(frm_add, font=F_WEEK, bg=BG2, fg=C_WHITE,
+                           insertbackground=C_WHITE, relief="flat", width=18)
+        ent_exe.grid(row=0, column=3, padx=(4, 0), ipady=3)
+
+        def _add() -> None:
+            exe  = ent_exe.get().strip().lower()
+            name = ent_name.get().strip()
+            if not exe or not name:
+                return
+            if not exe.endswith(".exe"):
+                exe += ".exe"
+            self.game_processes[exe] = name
+            save_game_processes(self.game_processes)
+            ent_exe.delete(0, tk.END)
+            ent_name.delete(0, tk.END)
+            _reload_list()
+
+        def _remove() -> None:
+            sel = listbox.curselection()
+            if not sel:
+                return
+            exe = sorted(self.game_processes.keys())[sel[0]]
+            del self.game_processes[exe]
+            save_game_processes(self.game_processes)
+            _reload_list()
+
+        btn_row = tk.Frame(win, **p)
+        btn_row.pack(pady=(0, 18))
+
+        tk.Button(
+            btn_row, text="Add", font=F_BTN,
+            bg="#224488", fg=C_WHITE, activebackground="#3366aa",
+            relief="flat", cursor="hand2", command=_add,
+        ).grid(row=0, column=0, padx=8)
+
+        tk.Button(
+            btn_row, text="Remove selected", font=F_BTN,
+            bg="#442222", fg=C_WHITE, activebackground="#663333",
+            relief="flat", cursor="hand2", command=_remove,
+        ).grid(row=0, column=1, padx=8)
+
+    # ── Date ticker ────────────────────────────────────────────────────────────
+    def _tick_date(self) -> None:
+        self.lbl_date.config(text=datetime.now().strftime("%A, %B %d  %Y"))
+        self.root.after(60_000, self._tick_date)
+
+    # ── Close handler ──────────────────────────────────────────────────────────
+    def _on_close(self) -> None:
+        if self.active:
+            label = self.active[5:] if self.active.startswith("game:") else self.active
+            ans = messagebox.askyesnocancel(
+                "Session in Progress",
+                f"A {label} session is running ({fmt_timer(self.elapsed)}).\n\n"
+                "Save this session before closing?",
+                icon="warning",
+            )
+            if ans is True:
+                self._stop()
+                self.root.destroy()
+            elif ans is False:
+                self.root.destroy()
+        else:
+            if messagebox.askokcancel("Exit", "Close Gaming Clock?"):
+                self.root.destroy()
+
+
+# ── Entry point ────────────────────────────────────────────────────────────────
+def main() -> None:
+    _ensure_startup_shortcut()
+    root = tk.Tk()
+    GamingClock(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

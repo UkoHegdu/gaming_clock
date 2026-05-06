@@ -1,0 +1,88 @@
+{
+  "2026-04-20": {
+    "gaming": 1820,
+    "youtube": 0,
+    "reddit": 0
+  },
+  "2026-04-21": {
+    "gaming": 0,
+    "youtube": 2692,
+    "reddit": 10
+  },
+  "2026-04-22": {
+    "gaming": 7662,
+    "youtube": 12612,
+    "reddit": 3607
+  },
+  "2026-04-23": {
+    "gaming": 1747,
+    "youtube": 6139,
+    "reddit": 1639
+  },
+  "2026-04-24": {
+    "gaming": 3190,
+    "youtube": 8081,
+    "reddit": 1862
+  },
+  "2026-04-25": {
+    "gaming": 9887,
+    "youtube": 7800,
+    "reddit": 1413
+  },
+  "2026-04-26": {
+    "gaming": 1928,
+    "youtube": 7076,
+    "reddit": 260
+  },
+  "2026-04-27": {
+    "gaming": 4978,
+    "youtube": 8074,
+    "reddit": 478,
+    "game:Hearthstone": 2333
+  },
+  "2026-04-28": {
+    "reddit": 510,
+    "youtube": 7849,
+    "gaming": 1856
+  },
+  "2026-04-29": {
+    "reddit": 608,
+    "gaming": 1251,
+    "youtube": 6447,
+    "geoguessr": 686,
+    "game:CS2": 335,
+    "game:Hearthstone": 1370,
+    "game:Trackmania": 2410
+  },
+  "2026-04-30": {
+    "youtube": 8862,
+    "game:Hearthstone": 1794,
+    "geoguessr": 1082,
+    "reddit": 260,
+    "game:CS2": 2902
+  },
+  "2026-05-01": {
+    "youtube": 2532,
+    "geoguessr": 3258,
+    "game:Hearthstone": 1486,
+    "game:Trackmania": 7120,
+    "reddit": 369
+  },
+  "2026-05-04": {
+    "youtube": 4893,
+    "game:Trackmania": 1028,
+    "reddit": 140,
+    "geoguessr": 40
+  },
+  "2026-05-05": {
+    "youtube": 4848,
+    "game:Trackmania": 2159,
+    "geoguessr": 1428,
+    "reddit": 20
+  },
+  "2026-05-06": {
+    "youtube": 10192,
+    "reddit": 199,
+    "geoguessr": 1170
+  }
+}

@@ -81,8 +81,14 @@
     "reddit": 20
   },
   "2026-05-06": {
-    "youtube": 10192,
-    "reddit": 199,
-    "geoguessr": 1170
+    "youtube": 13205,
+    "reddit": 468,
+    "geoguessr": 1840,
+    "game:Hearthstone": 1234
+  },
+  "2026-05-07": {
+    "geoguessr": 180,
+    "reddit": 200,
+    "youtube": 1373
   }
 }

@@ -1,5 +1,7 @@
+import ctypes
 import json
 import os
+import sys
 import threading
 import tkinter as tk
 import winsound
@@ -17,9 +19,11 @@ DATA_FILE      = os.path.join(BASE_DIR, "gaming_data.json")
 PROCESSES_FILE = os.path.join(BASE_DIR, "gaming_processes.json")
 
 # ── Constants ──────────────────────────────────────────────────────────────────
-NOTIFY_INTERVAL = 30 * 60
-SNOOZE_DURATION = 10 * 60
-AUTO_POLL_MS    = 10_000
+NOTIFY_INTERVAL      = 30 * 60
+SNOOZE_DURATION      = 10 * 60
+AUTO_POLL_MS         = 10_000
+REMINDER_REPEAT_SECS = 5 * 60
+REMINDER_MAX_REPEATS = 5
 
 _DEFAULT_GAME_PROCESSES = {
     "cs2.exe":         "CS2",
@@ -177,6 +181,7 @@ class GamingClock:
         self.next_notify: int     = NOTIFY_INTERVAL
         self._job                 = None
         self._notif_shown: bool   = False
+        self._notif_count: int    = 0
         self._last_detected: str | None = None
 
         self._build_ui()
@@ -304,6 +309,7 @@ class GamingClock:
         self.elapsed      = 0
         self.next_notify  = NOTIFY_INTERVAL
         self._notif_shown = False
+        self._notif_count = 0
         self._hide_notif()
         if category.startswith("game:"):
             color = C_GAME
@@ -325,11 +331,30 @@ class GamingClock:
         if self._notif_shown:
             return
         self._notif_shown = True
+        self._notif_count += 1
         threading.Thread(target=self._play_sound, daemon=True).start()
-        minutes = self.next_notify // 60
+        minutes = self.elapsed // 60
         self.lbl_notif.config(text=f"  {minutes} minutes elapsed — time for a break?  ")
         self.frm_notif.pack_forget()
         self.frm_notif.pack(fill="x", padx=20, pady=6, after=self.lbl_status)
+        if self._notif_count < REMINDER_MAX_REPEATS:
+            self.root.after(REMINDER_REPEAT_SECS * 1000, self._repeat_notify)
+        else:
+            self.root.after(REMINDER_REPEAT_SECS * 1000, self._give_up_notify)
+
+    def _repeat_notify(self) -> None:
+        if not self.active or not self._notif_shown:
+            return
+        self._notif_shown = False
+        self.next_notify = self.elapsed
+
+    def _give_up_notify(self) -> None:
+        if not self.active or not self._notif_shown:
+            return
+        self._notif_count = 0
+        self._notif_shown = False
+        self._hide_notif()
+        self.next_notify = self.elapsed + NOTIFY_INTERVAL
 
     @staticmethod
     def _play_sound() -> None:
@@ -361,6 +386,7 @@ class GamingClock:
         self._refresh_week()
 
     def _snooze(self) -> None:
+        self._notif_count = 0
         self._notif_shown = False
         self._hide_notif()
         self.next_notify = self.elapsed + SNOOZE_DURATION
@@ -577,8 +603,23 @@ class GamingClock:
                 self.root.destroy()
 
 
+# ── Single-instance guard ──────────────────────────────────────────────────────
+_mutex_handle = None
+
+def _acquire_instance_lock() -> None:
+    global _mutex_handle
+    _mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, "GamingClockSingleInstance")
+    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showwarning("Gaming Clock", "Gaming Clock is already running.")
+        root.destroy()
+        sys.exit(0)
+
+
 # ── Entry point ────────────────────────────────────────────────────────────────
 def main() -> None:
+    _acquire_instance_lock()
     _ensure_startup_shortcut()
     root = tk.Tk()
     GamingClock(root)

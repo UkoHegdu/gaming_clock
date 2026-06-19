@@ -24,6 +24,8 @@ SNOOZE_DURATION      = 10 * 60
 AUTO_POLL_MS         = 10_000
 REMINDER_REPEAT_SECS = 5 * 60
 REMINDER_MAX_REPEATS = 5
+IDLE_THRESHOLD_SECS        = 5 * 60    # 5 minutes of no input → away
+IDLE_THRESHOLD_YOUTUBE_SECS = 20 * 60  # 20 minutes for passive YouTube watching
 
 _DEFAULT_GAME_PROCESSES = {
     "cs2.exe":         "CS2",
@@ -60,6 +62,11 @@ F_NOTIF    = ("Segoe UI", 12, "bold")
 F_WEEK_H   = ("Segoe UI", 9, "bold")
 F_WEEK     = ("Segoe UI", 10)
 F_GAME_SUB = ("Segoe UI", 9)
+
+
+# ── Windows idle-time helper ───────────────────────────────────────────────────
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
 
 
 # ── Game process config ────────────────────────────────────────────────────────
@@ -183,6 +190,7 @@ class GamingClock:
         self._notif_shown: bool   = False
         self._notif_count: int    = 0
         self._last_detected: str | None = None
+        self._idle_triggered: bool      = False
 
         self._build_ui()
         self._refresh_week()
@@ -282,6 +290,25 @@ class GamingClock:
         return None
 
     def _auto_poll(self) -> None:
+        idle_secs = self._get_idle_seconds()
+
+        # Reset the away-flag once the user is back at the keyboard/mouse.
+        idle_threshold = IDLE_THRESHOLD_YOUTUBE_SECS if self.active == "youtube" else IDLE_THRESHOLD_SECS
+        if idle_secs < idle_threshold:
+            self._idle_triggered = False
+
+        # If the user has walked away while a session is running, save the
+        # session and steal focus so the tracked app (e.g. YouTube) is no
+        # longer the foreground window — preventing phantom time accumulation.
+        if self.active and idle_secs >= idle_threshold and not self._idle_triggered:
+            self._idle_triggered = True
+            self._stop()
+            self.lbl_status.config(text="Away detected — session saved", fg=C_WARN)
+            self._steal_focus()          # brief focus steal; no stay_on_top
+            self._last_detected = None   # require re-confirmation when user returns
+            self.root.after(AUTO_POLL_MS, self._auto_poll)
+            return
+
         detected = self._detect_category()
         self._update_auto_label(detected)
         if detected != self.active and detected == self._last_detected:
@@ -302,6 +329,31 @@ class GamingClock:
             "geoguessr": ("● Geoguessr", C_GAME),
         }.get(detected, ("● idle", C_DIM))
         self.lbl_detected.config(text=text, fg=color)
+
+    # ── Focus / idle helpers ───────────────────────────────────────────────────
+    @staticmethod
+    def _get_idle_seconds() -> int:
+        """Return seconds since the last keyboard or mouse input."""
+        info = _LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(info)
+        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
+        millis = ctypes.windll.kernel32.GetTickCount() - info.dwTime
+        return int(millis // 1000)
+
+    def _steal_focus(self, stay_on_top: bool = False) -> None:
+        """Bring the Gaming Clock window to the foreground.
+
+        If *stay_on_top* is True the window keeps the WS_EX_TOPMOST flag until
+        the user dismisses the alert (snooze or stop).  Otherwise topmost is
+        cleared after 500 ms — enough to steal focus without permanently locking
+        the window above everything else.
+        """
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self.root.lift()
+        self.root.focus_force()
+        if not stay_on_top:
+            self.root.after(500, lambda: self.root.attributes("-topmost", False))
 
     # ── Timer logic ────────────────────────────────────────────────────────────
     def _start(self, category: str) -> None:
@@ -337,6 +389,10 @@ class GamingClock:
         self.lbl_notif.config(text=f"  {minutes} minutes elapsed — time for a break?  ")
         self.frm_notif.pack_forget()
         self.frm_notif.pack(fill="x", padx=20, pady=6, after=self.lbl_status)
+        # On the second (and later) alerts the window steals focus so the user
+        # is forced to consciously snooze or stop before continuing.
+        if self._notif_count >= 2:
+            self._steal_focus(stay_on_top=True)
         if self._notif_count < REMINDER_MAX_REPEATS:
             self.root.after(REMINDER_REPEAT_SECS * 1000, self._repeat_notify)
         else:
@@ -365,6 +421,7 @@ class GamingClock:
             pass
 
     def _stop(self) -> None:
+        self.root.attributes("-topmost", False)   # release any forced-focus state
         if self._job:
             self.root.after_cancel(self._job)
             self._job = None
@@ -389,6 +446,7 @@ class GamingClock:
         self._notif_count = 0
         self._notif_shown = False
         self._hide_notif()
+        self.root.attributes("-topmost", False)   # release forced-focus state
         self.next_notify = self.elapsed + SNOOZE_DURATION
 
     def _hide_notif(self) -> None:

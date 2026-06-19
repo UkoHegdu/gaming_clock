@@ -1,0 +1,208 @@
+# Gaming Clock — Agent Instructions
+
+A lightweight Windows desktop app (pure Python / tkinter) that auto-detects when
+the user is playing games or watching tracked browser content, runs a session
+timer, and reminds them to take breaks.
+
+---
+
+## Running the app
+
+```
+pythonw main.py          # silent (no console) — normal way
+python  main.py          # with console — useful for debugging
+"Gaming Clock.vbs"       # double-click launcher (calls pythonw)
+```
+
+The VBS launcher is what the Windows Startup shortcut points to.  The app
+creates that shortcut automatically on first launch
+(`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Gaming Clock.lnk`).
+
+A **single-instance mutex** (`GamingClockSingleInstance`) prevents two copies
+running at once.  If you need to restart during development, kill the existing
+pythonw process first.
+
+---
+
+## Dependencies
+
+All pure-Python or pip-installable.  No build step needed.
+
+```
+psutil
+pywin32   (win32gui, win32process, win32com)
+```
+
+Standard library used: `ctypes`, `json`, `os`, `sys`, `threading`, `tkinter`,
+`winsound`, `datetime`.
+
+Install with:
+```
+pip install psutil pywin32
+```
+
+---
+
+## File layout
+
+| File | Purpose |
+|---|---|
+| `main.py` | Entire application (~660 lines). One class: `GamingClock`. |
+| `gaming_processes.json` | User-editable map of `exe_name → display_name` for tracked games. |
+| `gaming_data.json` | Daily time totals by category. Auto-pruned to 5 weeks of history. |
+| `Gaming Clock.vbs` | Silent launcher (`pythonw main.py`). |
+| `CLAUDE.md` | This file. |
+
+---
+
+## Architecture overview
+
+```
+main()
+ └─ GamingClock(root)
+     ├─ _auto_poll()          every 10 s  — detects active window, manages sessions, idle check
+     ├─ _tick()               every 1 s   — increments elapsed, fires _notify() when due
+     ├─ _tick_date()          every 60 s  — updates date label
+     └─ _refresh_week()       on demand   — redraws weekly summary grid
+```
+
+### Auto-detection (`_detect_category`)
+
+Calls `win32gui.GetForegroundWindow()` → process name via `psutil`:
+
+1. If process name matches an entry in `gaming_processes.json` → `"game:<Name>"`
+2. If process is a browser (`chrome.exe`, `msedge.exe`, `firefox.exe`) →
+   checks window title for keywords → `"youtube"`, `"reddit"`, `"geoguessr"`
+3. Otherwise → `None` (idle / untracked)
+
+Detection is **debounced**: `_auto_poll` only starts/stops a session if the same
+category is returned in **two consecutive polls** (i.e. stable for ~20 s).
+
+### Session lifecycle
+
+```
+_start(category)  →  sets self.active, resets elapsed, schedules _tick()
+_stop()           →  cancels tick job, saves elapsed to gaming_data.json, resets UI
+_snooze()         →  hides alert, advances next_notify by SNOOZE_DURATION
+```
+
+`_stop()` is safe to call when no session is active (no-op on save).
+
+### Notification / reminder cycle
+
+```
+elapsed >= next_notify  →  _notify()       [count: 1]
+  + REMINDER_REPEAT_SECS  →  _repeat_notify()  →  _notify() again [count: 2, 3 …]
+  after REMINDER_MAX_REPEATS  →  _give_up_notify()  →  resets, next alert in 30 min
+```
+
+Key constants (all at top of `main.py`):
+
+| Constant | Default | Meaning |
+|---|---|---|
+| `NOTIFY_INTERVAL` | 30 min | First alert after session start |
+| `SNOOZE_DURATION` | 10 min | How long snooze delays next alert |
+| `REMINDER_REPEAT_SECS` | 5 min | Gap between repeat alerts |
+| `REMINDER_MAX_REPEATS` | 5 | Repeats before giving up |
+| `IDLE_THRESHOLD_SECS` | 5 min | Inactivity before away-detection triggers |
+| `AUTO_POLL_MS` | 10 000 ms | Window-detection poll interval |
+
+### Focus stealing (second alert)
+
+When `_notif_count >= 2`, `_notify()` calls `_steal_focus(stay_on_top=True)`.
+This sets the tkinter window always-on-top and forces keyboard focus, making the
+user consciously click **Stop** or **Snooze** before continuing.
+
+`stay_on_top` is cleared by both `_stop()` and `_snooze()`.
+
+### Away / idle detection
+
+`_auto_poll()` calls `_get_idle_seconds()` (Windows `GetLastInputInfo` API) on
+every poll.
+
+- If idle ≥ `IDLE_THRESHOLD_SECS` and a session is running → session is stopped
+  and saved, status shows "Away detected — session saved", Gaming Clock briefly
+  steals focus (no `stay_on_top`) to pull itself in front of the tracked app,
+  `_last_detected` is reset so tracking re-confirms from scratch when the user
+  returns.
+- `_idle_triggered` flag prevents the stop from firing more than once per away
+  period.  It resets automatically once idle drops below the threshold.
+
+---
+
+## Data format (`gaming_data.json`)
+
+```json
+{
+  "2026-05-20": {
+    "game:CS2":       3600,
+    "game:Hearthstone": 900,
+    "youtube":        1800,
+    "reddit":          300,
+    "geoguessr":       120
+  }
+}
+```
+
+Values are **cumulative seconds** for that day.  Multiple sessions in the same
+day are summed.  The legacy key `"gaming"` (pre-per-game tracking) is still
+supported in display helpers.
+
+Data older than 5 weeks is pruned on every `save_data()` call.
+
+---
+
+## UI structure
+
+```
+lbl_date          — "Wednesday, May 20  2026"
+lbl_timer         — "00:30:42"  (large monospace)
+lbl_detected      — "● YouTube"  (colored dot + name)
+lbl_status        — "YouTube session running…"  (or away message)
+frm_notif         — hidden until alert fires; contains lbl_notif + Stop/Snooze buttons
+── divider ──
+THIS WEEK header  + ⚙ Configure button
+frm_week          — day grid: Gaming | YouTube | Reddit columns
+Past 4 Weeks ▸    — opens _open_history() Toplevel
+```
+
+Colors: games = `C_GAME` (cyan), YouTube = `C_YT` (red), Reddit = `C_REDDIT`
+(orange), warnings/away = `C_WARN` (amber).
+
+---
+
+## Adding a new tracked browser category
+
+1. Add an entry to `BROWSER_KEYWORDS` in `main.py`:
+   ```python
+   "twitch": ["twitch.tv", "twitch"],
+   ```
+2. Add a color mapping in `_update_auto_label()`.
+3. Add a column to `_render_day_rows()` and `_refresh_week()` if you want it
+   in the weekly grid.
+
+## Adding a new tracked game process
+
+Either via the **⚙ Configure** dialog at runtime, or by editing
+`gaming_processes.json` directly:
+```json
+{ "newgame.exe": "New Game" }
+```
+
+---
+
+## Known quirks / gotchas
+
+- **tkinter + threads**: `winsound.Beep` is called in a `threading.Thread` to
+  avoid blocking the UI.  Never touch tkinter widgets from that thread.
+- **`after_cancel` safety**: `_stop()` cancels `self._job` only if it is not
+  None; always check before cancelling.
+- **Debounce and idle interaction**: If the user walks away mid-debounce (i.e.
+  `_last_detected` is set but the session hasn't started yet), the idle branch
+  resets `_last_detected = None`, cleanly aborting the pending start.
+- **`_give_up_notify` resets `_notif_count` to 0**: This means the *next* 30-
+  minute cycle's second alert will still steal focus (count resets each cycle).
+- **Single file**: Everything is in `main.py`.  Keep it that way unless the
+  file grows significantly — the simplicity is intentional.
+- **No pytest suite yet**: Test by running the app manually.  If adding tests,
+  mock `win32gui.GetForegroundWindow` and `ctypes.windll` calls.

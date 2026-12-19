@@ -734,22 +734,9 @@ class GamingClock:
 
     # ── Close handler ──────────────────────────────────────────────────────────
     def _on_close(self) -> None:
-        if self.active:
-            label = self.active[5:] if self.active.startswith("game:") else self.active
-            ans = messagebox.askyesnocancel(
-                "Session in Progress",
-                f"A {label} session is running ({fmt_timer(self.elapsed)}).\n\n"
-                "Save this session before closing?",
-                icon="warning",
-            )
-            if ans is True:
-                self._stop()
-                self.root.destroy()
-            elif ans is False:
-                self.root.destroy()
-        else:
-            if messagebox.askokcancel("Exit", "Close Gaming Clock?"):
-                self.root.destroy()
+        """The window's X only minimizes: the app is meant to run all the time.
+        To really quit, end pythonw.exe in Task Manager."""
+        self.root.iconify()
 
 
 # ── LAN stats page ─────────────────────────────────────────────────────────────

@@ -22,6 +22,9 @@ A **single-instance mutex** (`GamingClockSingleInstance`) prevents two copies
 running at once.  If you need to restart during development, kill the existing
 pythonw process first.
 
+The window's **X only minimizes** (`_on_close` → `iconify()`); there is no
+in-app way to quit.  End `pythonw.exe` in Task Manager to stop it.
+
 ---
 
 ## Dependencies

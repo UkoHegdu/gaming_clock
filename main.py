@@ -43,6 +43,7 @@ NO_WINDOW      = 0x08000000   # CREATE_NO_WINDOW for git subprocesses
 NOTIFY_INTERVAL      = 60 * 60   # session limit: alert + forced on top
 SNOOZE_DURATION      = 10 * 60   # snooze → alert comes back after this
 AUTO_POLL_MS         = 10_000
+SAVE_EVERY_SECS      = 60        # running session is flushed to disk this often
 REMINDER_REPEAT_SECS = 5 * 60    # unanswered alert: re-beep + re-grab focus
 IDLE_THRESHOLD_SECS        = 5 * 60    # 5 minutes of no input → away
 IDLE_THRESHOLD_YOUTUBE_SECS = 20 * 60  # 20 minutes for passive YouTube watching
@@ -237,7 +238,9 @@ class GamingClock:
         # Read by the stats-server thread.  Only ever *replaced* (never mutated)
         # from the tkinter thread, so the server always sees a consistent copy.
         self._shared_data: dict  = copy.deepcopy(self.data)
-        self._shared_live: tuple = (None, 0)   # (active category, elapsed secs)
+        self._saved: int         = 0           # secs of current session already on disk
+        # (active category, elapsed secs, secs of it already in _shared_data)
+        self._shared_live: tuple = (None, 0, 0)
         self._update_ready: bool = False       # set by the update-check thread
 
         self._build_ui()
@@ -447,6 +450,7 @@ class GamingClock:
     def _start(self, category: str) -> None:
         self.active       = category
         self.elapsed      = 0
+        self._saved       = 0
         self.next_notify  = NOTIFY_INTERVAL
         self._notif_shown = False
         self._cancel_notif_job()
@@ -463,7 +467,9 @@ class GamingClock:
     def _tick(self) -> None:
         self.elapsed += 1
         self.lbl_timer.config(text=fmt_timer(self.elapsed))
-        self._shared_live = (self.active, self.elapsed)
+        if self.elapsed - self._saved >= SAVE_EVERY_SECS:
+            self._flush_session()
+        self._shared_live = (self.active, self.elapsed, self._saved)
         if self.elapsed >= self.next_notify:
             self._notify()
         self._job = self.root.after(1000, self._tick)
@@ -512,23 +518,34 @@ class GamingClock:
             self._job = None
         self._cancel_notif_job()
 
-        if self.active and self.elapsed > 0:
-            today = date.today().isoformat()
-            self.data.setdefault(today, {})
-            self.data[today][self.active] = (
-                self.data[today].get(self.active, 0) + self.elapsed
-            )
-            save_data(self.data)
-            self._shared_data = copy.deepcopy(self.data)
+        self._flush_session()
 
         self.active       = None
         self.elapsed      = 0
-        self._shared_live = (None, 0)
+        self._saved       = 0
+        self._shared_live = (None, 0, 0)
         self._notif_shown = False
         self.lbl_timer.config(text="00:00:00")
         self.lbl_status.config(text="")
         self._hide_notif()
         self._refresh_week()
+
+    def _flush_session(self) -> None:
+        """Write the not-yet-saved part of the running session to disk.
+
+        Called every SAVE_EVERY_SECS and from _stop(), so a shutdown or crash
+        mid-session loses at most a minute.  Each flush goes to the date it
+        happens on, so a session past midnight is split across both days.
+        """
+        delta = self.elapsed - self._saved
+        if not self.active or delta <= 0:
+            return
+        today = date.today().isoformat()
+        self.data.setdefault(today, {})
+        self.data[today][self.active] = self.data[today].get(self.active, 0) + delta
+        self._saved = self.elapsed
+        save_data(self.data)
+        self._shared_data = copy.deepcopy(self.data)
 
     def _snooze(self) -> None:
         self._cancel_notif_job()
@@ -750,15 +767,16 @@ def _cat_name(cat: str) -> str:
 def render_stats_html(data: dict, live: tuple) -> str:
     """Read-only HTML page with today, this week and the past 4 weeks.
 
-    *live* is (active category, elapsed secs) of the running session, which is
-    not yet in *data*; it is added to today's numbers.
+    *live* is (active category, elapsed secs, secs already saved) of the
+    running session.  The unsaved part (elapsed - saved) is not yet in *data*,
+    so it is added to today's numbers here.
     """
-    active, elapsed = live
+    active, elapsed, saved = live
     today = date.today()
     data  = copy.deepcopy(data)
-    if active and elapsed:
+    if active and elapsed > saved:
         day = data.setdefault(today.isoformat(), {})
-        day[active] = day.get(active, 0) + elapsed
+        day[active] = day.get(active, 0) + elapsed - saved
 
     def cats_in(days: list[date]) -> list[str]:
         found = {k for d in days for k, v in data.get(d.isoformat(), {}).items() if v > 0}

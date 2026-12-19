@@ -88,7 +88,8 @@ category is returned in **two consecutive polls** (i.e. stable for ~20 s).
 
 ```
 _start(category)  →  sets self.active, resets elapsed, schedules _tick()
-_stop()           →  cancels tick job, saves elapsed to gaming_data.json, resets UI
+_tick()           →  every SAVE_EVERY_SECS (60 s) _flush_session() writes the unsaved part
+_stop()           →  cancels tick job, _flush_session() for the rest, resets UI
 _snooze()         →  hides alert, advances next_notify by SNOOZE_DURATION
 ```
 
@@ -152,8 +153,9 @@ If `settings.json` has `stats_server_port`, `_start_stats_server()` runs a
 `render_stats_html()`, `/data.json` returns raw data + live session.
 
 Thread safety: the server thread never touches tkinter or `self.data`.  It
-reads `self._shared_data` (deep copy, replaced in `_stop()` after each save)
-and `self._shared_live` (`(active, elapsed)` tuple, replaced every `_tick()`).
+reads `self._shared_data` (deep copy, replaced in `_flush_session()`)
+and `self._shared_live` (`(active, elapsed, saved)` tuple, replaced every
+`_tick()`; only `elapsed - saved` is missing from `_shared_data`).
 Only ever *replace* these attributes, never mutate them.
 
 ## Data format (`gaming_data.json`)

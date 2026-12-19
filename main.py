@@ -1,4 +1,6 @@
+import copy
 import ctypes
+import html
 import json
 import os
 import sys
@@ -6,6 +8,7 @@ import threading
 import tkinter as tk
 import winsound
 from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tkinter import messagebox
 
 import psutil
@@ -17,6 +20,7 @@ import win32process
 BASE_DIR       = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE      = os.path.join(BASE_DIR, "gaming_data.json")
 PROCESSES_FILE = os.path.join(BASE_DIR, "gaming_processes.json")
+SETTINGS_FILE  = os.path.join(BASE_DIR, "settings.json")   # per-PC, not in git
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 NOTIFY_INTERVAL      = 60 * 60   # session limit: alert + forced on top
@@ -83,6 +87,21 @@ def load_game_processes() -> dict[str, str]:
 def save_game_processes(procs: dict[str, str]) -> None:
     with open(PROCESSES_FILE, "w") as f:
         json.dump(procs, f, indent=2)
+
+
+# ── Per-PC settings (settings.json, optional) ───────────────────────────────────
+# {
+#   "browser_categories": ["youtube"],   # which BROWSER_KEYWORDS to track (default: all)
+#   "stats_server_port": 8765            # serve a read-only stats page on the LAN (default: off)
+# }
+def load_settings() -> dict:
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, IOError):
+            pass
+    return {}
 
 
 # ── Data helpers ───────────────────────────────────────────────────────────────
@@ -182,6 +201,12 @@ class GamingClock:
 
         self.data: dict           = load_data()
         self.game_processes: dict = load_game_processes()
+        self.settings: dict       = load_settings()
+        cats = self.settings.get("browser_categories")
+        self.browser_keywords     = (
+            {c: kw for c, kw in BROWSER_KEYWORDS.items() if c in cats}
+            if cats is not None else dict(BROWSER_KEYWORDS)
+        )
         self.active: str | None   = None
         self.elapsed: int         = 0
         self.next_notify: int     = NOTIFY_INTERVAL
@@ -190,12 +215,19 @@ class GamingClock:
         self._notif_job           = None
         self._last_detected: str | None = None
         self._idle_triggered: bool      = False
+        # Read by the stats-server thread.  Only ever *replaced* (never mutated)
+        # from the tkinter thread, so the server always sees a consistent copy.
+        self._shared_data: dict  = copy.deepcopy(self.data)
+        self._shared_live: tuple = (None, 0)   # (active category, elapsed secs)
 
         self._build_ui()
         self._refresh_week()
         self._tick_date()
         self._auto_poll()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        port = self.settings.get("stats_server_port")
+        if port:
+            _start_stats_server(self, int(port))
 
     # ── Build UI ───────────────────────────────────────────────────────────────
     def _build_ui(self) -> None:
@@ -281,7 +313,7 @@ class GamingClock:
                 return f"game:{game_name}"
             if proc_name in BROWSER_PROCESSES:
                 title = win32gui.GetWindowText(hwnd).lower()
-                for cat, keywords in BROWSER_KEYWORDS.items():
+                for cat, keywords in self.browser_keywords.items():
                     if any(kw in title for kw in keywords):
                         return cat
         except Exception:
@@ -374,6 +406,7 @@ class GamingClock:
     def _tick(self) -> None:
         self.elapsed += 1
         self.lbl_timer.config(text=fmt_timer(self.elapsed))
+        self._shared_live = (self.active, self.elapsed)
         if self.elapsed >= self.next_notify:
             self._notify()
         self._job = self.root.after(1000, self._tick)
@@ -429,9 +462,11 @@ class GamingClock:
                 self.data[today].get(self.active, 0) + self.elapsed
             )
             save_data(self.data)
+            self._shared_data = copy.deepcopy(self.data)
 
         self.active       = None
         self.elapsed      = 0
+        self._shared_live = (None, 0)
         self._notif_shown = False
         self.lbl_timer.config(text="00:00:00")
         self.lbl_status.config(text="")
@@ -655,6 +690,111 @@ class GamingClock:
         else:
             if messagebox.askokcancel("Exit", "Close Gaming Clock?"):
                 self.root.destroy()
+
+
+# ── LAN stats page ─────────────────────────────────────────────────────────────
+_CAT_NAMES = {"youtube": "YouTube", "reddit": "Reddit", "geoguessr": "Geoguessr"}
+
+
+def _cat_name(cat: str) -> str:
+    return cat[5:] if cat.startswith("game:") else _CAT_NAMES.get(cat, cat)
+
+
+def render_stats_html(data: dict, live: tuple) -> str:
+    """Read-only HTML page with today, this week and the past 4 weeks.
+
+    *live* is (active category, elapsed secs) of the running session, which is
+    not yet in *data*; it is added to today's numbers.
+    """
+    active, elapsed = live
+    today = date.today()
+    data  = copy.deepcopy(data)
+    if active and elapsed:
+        day = data.setdefault(today.isoformat(), {})
+        day[active] = day.get(active, 0) + elapsed
+
+    def cats_in(days: list[date]) -> list[str]:
+        found = {k for d in days for k, v in data.get(d.isoformat(), {}).items() if v > 0}
+        games = sorted(k for k in found if k.startswith("game:") or k == "gaming")
+        other = sorted(k for k in found if k not in games)
+        return games + other
+
+    def table(days: list[date], mark_today: bool) -> str:
+        cats = cats_in(days)
+        if not cats:
+            return "<p class=dim>Nothing tracked.</p>"
+        head = "".join(f"<th>{html.escape(_cat_name(c))}</th>" for c in cats)
+        rows, totals = [], {c: 0 for c in cats}
+        for d in days:
+            day_d = data.get(d.isoformat(), {})
+            cells = ""
+            for c in cats:
+                v = day_d.get(c, 0)
+                totals[c] += v
+                cells += f"<td>{fmt_duration(v)}</td>"
+            day_total = sum(day_d.get(c, 0) for c in cats)
+            cls = " class=today" if mark_today and d == today else ""
+            rows.append(f"<tr{cls}><td>{d.strftime('%a %b %d')}</td>{cells}"
+                        f"<td><b>{fmt_duration(day_total)}</b></td></tr>")
+        foot = "".join(f"<td><b>{fmt_duration(totals[c])}</b></td>" for c in cats)
+        return (f"<table><tr><th></th>{head}<th>Total</th></tr>{''.join(rows)}"
+                f"<tr class=sum><td>Total</td>{foot}"
+                f"<td><b>{fmt_duration(sum(totals.values()))}</b></td></tr></table>")
+
+    if active:
+        now = (f"<p class=now>Now: <b>{html.escape(_cat_name(active))}</b> "
+               f"&mdash; {fmt_timer(elapsed)} this session</p>")
+    else:
+        now = "<p class=dim>Now: nothing tracked running</p>"
+
+    past = "".join(
+        f"<h3>Week of {w[0].strftime('%b %d')}</h3>{table(w, False)}"
+        for w in _past_week_groups()
+    )
+    return f"""<!DOCTYPE html><html><head><meta charset=utf-8>
+<meta http-equiv=refresh content=30><meta name=viewport content="width=device-width">
+<title>Gaming Clock stats</title><style>
+body{{font-family:Segoe UI,sans-serif;background:{BG};color:{C_WHITE};margin:24px}}
+table{{border-collapse:collapse;margin-bottom:20px}}
+td,th{{padding:4px 14px;text-align:right}} td:first-child{{text-align:left}}
+th{{color:{C_GAME};font-weight:600}} .today td{{color:{C_WARN}}}
+.sum td{{border-top:1px solid {C_DIM}}} .dim{{color:{C_DIM}}} .now{{font-size:1.2em}}
+h3{{color:{C_DIM};font-weight:normal}}
+</style></head><body>
+<h2>Gaming Clock &mdash; {today.strftime('%A, %B %d %Y')}</h2>{now}
+<h3>This week</h3>{table(_week_dates(), True)}{past}
+<p class=dim>Updated {datetime.now().strftime('%H:%M:%S')}, refreshes every 30 s.</p>
+</body></html>"""
+
+
+def _start_stats_server(app: "GamingClock", port: int) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/data.json":
+                body  = json.dumps({"data": app._shared_data,
+                                    "live": list(app._shared_live)}).encode()
+                ctype = "application/json"
+            elif self.path in ("/", "/index.html"):
+                body  = render_stats_html(app._shared_data, app._shared_live).encode()
+                ctype = "text/html; charset=utf-8"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args) -> None:   # pythonw has no console
+            pass
+
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    except OSError as e:
+        app.lbl_status.config(text=f"Stats server failed on port {port}: {e}", fg=C_WARN)
+        return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 # ── Single-instance guard ──────────────────────────────────────────────────────

@@ -50,6 +50,7 @@ pip install psutil pywin32
 | `main.py` | Entire application (~660 lines). One class: `GamingClock`. |
 | `gaming_processes.json` | User-editable map of `exe_name → display_name` for tracked games. |
 | `gaming_data.json` | Daily time totals by category. Auto-pruned to 5 weeks of history. |
+| `settings.json` | Optional per-PC settings, gitignored: `browser_categories`, `stats_server_port`. |
 | `Gaming Clock.vbs` | Silent launcher (`pythonw main.py`). |
 | `CLAUDE.md` | This file. |
 
@@ -130,6 +131,17 @@ every poll.
   period.  It resets automatically once idle drops below the threshold.
 
 ---
+
+## LAN stats server
+
+If `settings.json` has `stats_server_port`, `_start_stats_server()` runs a
+`ThreadingHTTPServer` on `0.0.0.0:<port>` in a daemon thread.  `/` renders
+`render_stats_html()`, `/data.json` returns raw data + live session.
+
+Thread safety: the server thread never touches tkinter or `self.data`.  It
+reads `self._shared_data` (deep copy, replaced in `_stop()` after each save)
+and `self._shared_live` (`(active, elapsed)` tuple, replaced every `_tick()`).
+Only ever *replace* these attributes, never mutate them.
 
 ## Data format (`gaming_data.json`)
 

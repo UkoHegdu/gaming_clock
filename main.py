@@ -19,11 +19,10 @@ DATA_FILE      = os.path.join(BASE_DIR, "gaming_data.json")
 PROCESSES_FILE = os.path.join(BASE_DIR, "gaming_processes.json")
 
 # ── Constants ──────────────────────────────────────────────────────────────────
-NOTIFY_INTERVAL      = 30 * 60
-SNOOZE_DURATION      = 10 * 60
+NOTIFY_INTERVAL      = 60 * 60   # session limit: alert + forced on top
+SNOOZE_DURATION      = 10 * 60   # snooze → alert comes back after this
 AUTO_POLL_MS         = 10_000
-REMINDER_REPEAT_SECS = 5 * 60
-REMINDER_MAX_REPEATS = 5
+REMINDER_REPEAT_SECS = 5 * 60    # unanswered alert: re-beep + re-grab focus
 IDLE_THRESHOLD_SECS        = 5 * 60    # 5 minutes of no input → away
 IDLE_THRESHOLD_YOUTUBE_SECS = 20 * 60  # 20 minutes for passive YouTube watching
 
@@ -188,7 +187,7 @@ class GamingClock:
         self.next_notify: int     = NOTIFY_INTERVAL
         self._job                 = None
         self._notif_shown: bool   = False
-        self._notif_count: int    = 0
+        self._notif_job           = None
         self._last_detected: str | None = None
         self._idle_triggered: bool      = False
 
@@ -361,7 +360,7 @@ class GamingClock:
         self.elapsed      = 0
         self.next_notify  = NOTIFY_INTERVAL
         self._notif_shown = False
-        self._notif_count = 0
+        self._cancel_notif_job()
         self._hide_notif()
         if category.startswith("game:"):
             color = C_GAME
@@ -380,37 +379,33 @@ class GamingClock:
         self._job = self.root.after(1000, self._tick)
 
     def _notify(self) -> None:
+        """Limit reached: show the alert and force the window on top.
+
+        The window stays topmost until the user clicks Stop or Snooze.  While
+        the alert is unanswered it re-beeps and re-grabs focus every
+        REMINDER_REPEAT_SECS.
+        """
         if self._notif_shown:
             return
         self._notif_shown = True
-        self._notif_count += 1
-        threading.Thread(target=self._play_sound, daemon=True).start()
         minutes = self.elapsed // 60
-        self.lbl_notif.config(text=f"  {minutes} minutes elapsed — time for a break?  ")
+        self.lbl_notif.config(text=f"  {minutes} minutes elapsed — time for a break!  ")
         self.frm_notif.pack_forget()
         self.frm_notif.pack(fill="x", padx=20, pady=6, after=self.lbl_status)
-        # On the second (and later) alerts the window steals focus so the user
-        # is forced to consciously snooze or stop before continuing.
-        if self._notif_count >= 2:
-            self._steal_focus(stay_on_top=True)
-        if self._notif_count < REMINDER_MAX_REPEATS:
-            self.root.after(REMINDER_REPEAT_SECS * 1000, self._repeat_notify)
-        else:
-            self.root.after(REMINDER_REPEAT_SECS * 1000, self._give_up_notify)
+        self._alert()
 
-    def _repeat_notify(self) -> None:
+    def _alert(self) -> None:
         if not self.active or not self._notif_shown:
+            self._notif_job = None
             return
-        self._notif_shown = False
-        self.next_notify = self.elapsed
+        threading.Thread(target=self._play_sound, daemon=True).start()
+        self._steal_focus(stay_on_top=True)
+        self._notif_job = self.root.after(REMINDER_REPEAT_SECS * 1000, self._alert)
 
-    def _give_up_notify(self) -> None:
-        if not self.active or not self._notif_shown:
-            return
-        self._notif_count = 0
-        self._notif_shown = False
-        self._hide_notif()
-        self.next_notify = self.elapsed + NOTIFY_INTERVAL
+    def _cancel_notif_job(self) -> None:
+        if self._notif_job:
+            self.root.after_cancel(self._notif_job)
+            self._notif_job = None
 
     @staticmethod
     def _play_sound() -> None:
@@ -425,6 +420,7 @@ class GamingClock:
         if self._job:
             self.root.after_cancel(self._job)
             self._job = None
+        self._cancel_notif_job()
 
         if self.active and self.elapsed > 0:
             today = date.today().isoformat()
@@ -443,7 +439,7 @@ class GamingClock:
         self._refresh_week()
 
     def _snooze(self) -> None:
-        self._notif_count = 0
+        self._cancel_notif_job()
         self._notif_shown = False
         self._hide_notif()
         self.root.attributes("-topmost", False)   # release forced-focus state

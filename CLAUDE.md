@@ -91,29 +91,30 @@ _snooze()         →  hides alert, advances next_notify by SNOOZE_DURATION
 ### Notification / reminder cycle
 
 ```
-elapsed >= next_notify  →  _notify()       [count: 1]
-  + REMINDER_REPEAT_SECS  →  _repeat_notify()  →  _notify() again [count: 2, 3 …]
-  after REMINDER_MAX_REPEATS  →  _give_up_notify()  →  resets, next alert in 30 min
+elapsed >= next_notify  →  _notify()  →  _alert()   (beep + forced on top)
+  unanswered: every REMINDER_REPEAT_SECS  →  _alert() again (no give-up)
+  Snooze  →  next_notify = elapsed + SNOOZE_DURATION  →  _notify() again
+  Stop    →  session saved and ended
 ```
 
 Key constants (all at top of `main.py`):
 
 | Constant | Default | Meaning |
 |---|---|---|
-| `NOTIFY_INTERVAL` | 30 min | First alert after session start |
+| `NOTIFY_INTERVAL` | 60 min | Session limit: first alert after session start |
 | `SNOOZE_DURATION` | 10 min | How long snooze delays next alert |
-| `REMINDER_REPEAT_SECS` | 5 min | Gap between repeat alerts |
-| `REMINDER_MAX_REPEATS` | 5 | Repeats before giving up |
+| `REMINDER_REPEAT_SECS` | 5 min | Re-beep / re-grab focus while alert is unanswered |
 | `IDLE_THRESHOLD_SECS` | 5 min | Inactivity before away-detection triggers |
 | `AUTO_POLL_MS` | 10 000 ms | Window-detection poll interval |
 
-### Focus stealing (second alert)
+### Focus stealing (every alert)
 
-When `_notif_count >= 2`, `_notify()` calls `_steal_focus(stay_on_top=True)`.
+Every alert calls `_steal_focus(stay_on_top=True)` via `_alert()`.
 This sets the tkinter window always-on-top and forces keyboard focus, making the
 user consciously click **Stop** or **Snooze** before continuing.
 
-`stay_on_top` is cleared by both `_stop()` and `_snooze()`.
+`stay_on_top` is cleared by both `_stop()` and `_snooze()`, which also cancel
+the pending repeat job (`self._notif_job`).
 
 ### Away / idle detection
 
@@ -200,8 +201,9 @@ Either via the **⚙ Configure** dialog at runtime, or by editing
 - **Debounce and idle interaction**: If the user walks away mid-debounce (i.e.
   `_last_detected` is set but the session hasn't started yet), the idle branch
   resets `_last_detected = None`, cleanly aborting the pending start.
-- **`_give_up_notify` resets `_notif_count` to 0**: This means the *next* 30-
-  minute cycle's second alert will still steal focus (count resets each cycle).
+- **Limit is per session, not per day**: `elapsed` resets whenever a session
+  stops (category switch, away detection, Stop).  Switching from a game to
+  YouTube starts a fresh 60-minute count.
 - **Single file**: Everything is in `main.py`.  Keep it that way unless the
   file grows significantly — the simplicity is intentional.
 - **No pytest suite yet**: Test by running the app manually.  If adding tests,

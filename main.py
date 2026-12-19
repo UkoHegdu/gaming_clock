@@ -559,9 +559,10 @@ class GamingClock:
         tk.Label(frm, text=fmt_duration(y_s), font=F_WEEK,
                  fg=C_YT     if y_s else C_DIMMER, **p,
                  anchor="e").grid(row=row, column=2, sticky="e", pady=2)
-        tk.Label(frm, text=fmt_duration(r_s), font=F_WEEK,
-                 fg=C_REDDIT if r_s else C_DIMMER, **p,
-                 anchor="e").grid(row=row, column=3, sticky="e", pady=2)
+        if "reddit" in self.browser_keywords:
+            tk.Label(frm, text=fmt_duration(r_s), font=F_WEEK,
+                     fg=C_REDDIT if r_s else C_DIMMER, **p,
+                     anchor="e").grid(row=row, column=3, sticky="e", pady=2)
         row += 1
 
         for game_name, secs in _gaming_games(day_d):
@@ -587,8 +588,9 @@ class GamingClock:
                  width=9, anchor="e").grid(row=0, column=1)
         tk.Label(self.frm_week, text="YouTube", font=F_WEEK_H, fg=C_YT,    **p,
                  width=9, anchor="e").grid(row=0, column=2)
-        tk.Label(self.frm_week, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
-                 width=9, anchor="e").grid(row=0, column=3)
+        if "reddit" in self.browser_keywords:
+            tk.Label(self.frm_week, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
+                     width=9, anchor="e").grid(row=0, column=3)
 
         row = 1
         for d in _week_dates():
@@ -621,8 +623,9 @@ class GamingClock:
                      width=9, anchor="e").grid(row=row, column=1)
             tk.Label(frm, text="YouTube", font=F_WEEK_H, fg=C_YT,     **p,
                      width=9, anchor="e").grid(row=row, column=2)
-            tk.Label(frm, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
-                     width=9, anchor="e").grid(row=row, column=3)
+            if "reddit" in self.browser_keywords:
+                tk.Label(frm, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
+                         width=9, anchor="e").grid(row=row, column=3)
             row += 1
 
             for d in week_dates:

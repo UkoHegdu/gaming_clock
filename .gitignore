@@ -1,2 +1,4 @@
 __pycache__/
-settings.json
+/settings.json
+/gaming_data.json
+/gaming_processes.json

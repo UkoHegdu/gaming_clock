@@ -3,6 +3,7 @@ import ctypes
 import html
 import json
 import os
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -19,8 +20,24 @@ import win32process
 # ── Paths ──────────────────────────────────────────────────────────────────────
 BASE_DIR       = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE      = os.path.join(BASE_DIR, "gaming_data.json")
-PROCESSES_FILE = os.path.join(BASE_DIR, "gaming_processes.json")
-SETTINGS_FILE  = os.path.join(BASE_DIR, "settings.json")   # per-PC, not in git
+
+
+def _config_path(filename: str) -> str:
+    """Per-PC config: pcs/<COMPUTERNAME>/<filename> (in git) if that file
+    exists, else <filename> next to main.py (local, gitignored)."""
+    name = os.environ.get("COMPUTERNAME", "").lower()
+    pcs  = os.path.join(BASE_DIR, "pcs")
+    if os.path.isdir(pcs):
+        for d in os.listdir(pcs):
+            path = os.path.join(pcs, d, filename)
+            if d.lower() == name and os.path.exists(path):
+                return path
+    return os.path.join(BASE_DIR, filename)
+
+
+PROCESSES_FILE = _config_path("gaming_processes.json")
+SETTINGS_FILE  = _config_path("settings.json")
+NO_WINDOW      = 0x08000000   # CREATE_NO_WINDOW for git subprocesses
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 NOTIFY_INTERVAL      = 60 * 60   # session limit: alert + forced on top
@@ -92,7 +109,9 @@ def save_game_processes(procs: dict[str, str]) -> None:
 # ── Per-PC settings (settings.json, optional) ───────────────────────────────────
 # {
 #   "browser_categories": ["youtube"],   # which BROWSER_KEYWORDS to track (default: all)
-#   "stats_server_port": 8765            # serve a read-only stats page on the LAN (default: off)
+#   "stats_server_port": 8765,           # serve a read-only stats page on the LAN (default: off)
+#   "auto_update": true,                 # updater.py resets to origin/main (default: off)
+#   "update_check_hours": 3              # while running, check GitHub this often (default: 3)
 # }
 def load_settings() -> dict:
     if os.path.exists(SETTINGS_FILE):
@@ -219,6 +238,7 @@ class GamingClock:
         # from the tkinter thread, so the server always sees a consistent copy.
         self._shared_data: dict  = copy.deepcopy(self.data)
         self._shared_live: tuple = (None, 0)   # (active category, elapsed secs)
+        self._update_ready: bool = False       # set by the update-check thread
 
         self._build_ui()
         self._refresh_week()
@@ -228,6 +248,43 @@ class GamingClock:
         port = self.settings.get("stats_server_port")
         if port:
             _start_stats_server(self, int(port))
+        self._schedule_update_check()
+
+    # ── Self-update (only with "auto_update": true) ────────────────────────────
+    def _schedule_update_check(self) -> None:
+        if not self.settings.get("auto_update"):
+            return
+        hours = float(self.settings.get("update_check_hours", 3))
+        self.root.after(int(hours * 3600 * 1000), self._check_for_update)
+
+    def _check_for_update(self) -> None:
+        def work() -> None:
+            def git(*args: str) -> str:
+                return subprocess.run(
+                    ["git", *args], cwd=BASE_DIR, capture_output=True, text=True,
+                    timeout=120, creationflags=NO_WINDOW,
+                ).stdout.strip()
+            try:
+                git("fetch", "origin", "main")
+                head, remote = git("rev-parse", "HEAD"), git("rev-parse", "origin/main")
+                self._update_ready = bool(head and remote and head != remote)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(120_000, self._apply_update_when_idle)
+
+    def _apply_update_when_idle(self) -> None:
+        if not self._update_ready:
+            self._schedule_update_check()
+            return
+        if self.active:   # never restart mid-session; try again in a minute
+            self.root.after(60_000, self._apply_update_when_idle)
+            return
+        if _mutex_handle:
+            ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+        subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "updater.py"), "--restart"],
+                         cwd=BASE_DIR, creationflags=NO_WINDOW)
+        self.root.destroy()
 
     # ── Build UI ───────────────────────────────────────────────────────────────
     def _build_ui(self) -> None:

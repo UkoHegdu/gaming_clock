@@ -11,7 +11,7 @@ timer, and reminds them to take breaks.
 ```
 pythonw main.py          # silent (no console) — normal way
 python  main.py          # with console — useful for debugging
-"Gaming Clock.vbs"       # double-click launcher (calls pythonw)
+"Gaming Clock.vbs"       # double-click launcher (pythonw updater.py → main.py)
 ```
 
 The VBS launcher is what the Windows Startup shortcut points to.  The app
@@ -48,10 +48,12 @@ pip install psutil pywin32
 | File | Purpose |
 |---|---|
 | `main.py` | Entire application (~660 lines). One class: `GamingClock`. |
-| `gaming_processes.json` | User-editable map of `exe_name → display_name` for tracked games. |
-| `gaming_data.json` | Daily time totals by category. Auto-pruned to 5 weeks of history. |
-| `settings.json` | Optional per-PC settings, gitignored: `browser_categories`, `stats_server_port`. |
-| `Gaming Clock.vbs` | Silent launcher (`pythonw main.py`). |
+| `updater.py` | Launcher. If settings have `auto_update`, `git reset --hard origin/main`, then starts `main.py`. Keep it tiny and stable: it is what pulls fixes if `main.py` breaks. |
+| `pcs/<COMPUTERNAME>/` | Per-PC `settings.json` / `gaming_processes.json`, in git. Matched case-insensitively by `_config_path()`; falls back to the files next to `main.py`. |
+| `gaming_processes.json` | Local (gitignored) map of `exe_name → display_name`, used when no `pcs/` entry. |
+| `gaming_data.json` | Local (gitignored) daily totals. Auto-pruned to 5 weeks of history. |
+| `settings.json` | Local (gitignored) settings, used when no `pcs/` entry: `browser_categories`, `stats_server_port`, `auto_update`, `update_check_hours`. |
+| `Gaming Clock.vbs` | Silent launcher (`pythonw updater.py`). |
 | `CLAUDE.md` | This file. |
 
 ---
@@ -131,6 +133,14 @@ every poll.
   period.  It resets automatically once idle drops below the threshold.
 
 ---
+
+## Self-update
+
+With `auto_update`, `_schedule_update_check()` fires every `update_check_hours`:
+a background thread runs `git fetch` and compares `HEAD` with `origin/main`.
+`_apply_update_when_idle()` waits until no session is active, closes the
+single-instance mutex, starts `updater.py --restart` (sleeps 3 s first) and
+destroys the window.  Never restart mid-session.
 
 ## LAN stats server
 

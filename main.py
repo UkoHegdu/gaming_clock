@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import winsound
 from datetime import date, datetime, timedelta
@@ -13,7 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tkinter import messagebox
 
 import psutil
+import win32api
 import win32com.client
+import win32con
 import win32gui
 import win32process
 
@@ -253,6 +256,18 @@ class GamingClock:
             _start_stats_server(self, int(port))
         self._schedule_update_check()
 
+        # Live in the tray: start hidden (no taskbar button), show on tray click.
+        self._tray = TrayIcon()
+        self.root.withdraw()
+        self._poll_tray()
+
+    def _poll_tray(self) -> None:
+        # The tray runs its own thread; it only sets a flag, tkinter acts on it here.
+        if self._tray.show_requested:
+            self._tray.show_requested = False
+            self._steal_focus()
+        self.root.after(250, self._poll_tray)
+
     # ── Self-update (only with "auto_update": true) ────────────────────────────
     def _schedule_update_check(self) -> None:
         if not self.settings.get("auto_update"):
@@ -285,6 +300,7 @@ class GamingClock:
             return
         if _mutex_handle:
             ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+        self._tray.remove()
         subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "updater.py"), "--restart"],
                          cwd=BASE_DIR, creationflags=NO_WINDOW)
         self.root.destroy()
@@ -751,9 +767,87 @@ class GamingClock:
 
     # ── Close handler ──────────────────────────────────────────────────────────
     def _on_close(self) -> None:
-        """The window's X only minimizes: the app is meant to run all the time.
-        To really quit, end pythonw.exe in Task Manager."""
-        self.root.iconify()
+        """The window's X hides it to the tray: the app is meant to run all the
+        time.  To really quit, end pythonw.exe in Task Manager."""
+        self.root.withdraw()
+
+
+# ── Tray icon ──────────────────────────────────────────────────────────────────
+class TrayIcon:
+    """Notification-area icon via pywin32, on its own thread with its own
+    hidden window and message loop.  Never touches tkinter: a click only sets
+    *show_requested*, which GamingClock._poll_tray() picks up.
+    """
+    WM_TRAY = win32con.WM_USER + 20
+
+    def __init__(self) -> None:
+        self.show_requested = False
+        self.hwnd = None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            taskbar_created = win32gui.RegisterWindowMessage("TaskbarCreated")
+            wc = win32gui.WNDCLASS()
+            wc.hInstance     = win32api.GetModuleHandle(None)
+            wc.lpszClassName = "GamingClockTray"
+            wc.lpfnWndProc   = {
+                self.WM_TRAY:    self._on_tray,
+                taskbar_created: self._on_taskbar_created,  # Explorer restarted
+            }
+            cls = win32gui.RegisterClass(wc)
+            self.hwnd = win32gui.CreateWindow(cls, "GamingClockTray", 0, 0, 0, 0, 0,
+                                              0, 0, wc.hInstance, None)
+        except Exception:
+            self.show_requested = True   # no tray: show the window instead
+            return
+        # Right after login the taskbar may not exist yet: retry for ~1 minute.
+        for _ in range(30):
+            if self._add():
+                break
+            time.sleep(2)
+        else:
+            self.show_requested = True
+        win32gui.PumpMessages()
+
+    @staticmethod
+    def _icon():
+        try:
+            large, small = win32gui.ExtractIconEx(sys.executable, 0)
+            for h in large[1:] + small[1:]:
+                win32gui.DestroyIcon(h)
+            if small:
+                if large:
+                    win32gui.DestroyIcon(large[0])
+                return small[0]
+        except Exception:
+            pass
+        return win32gui.LoadIcon(0, win32con.IDI_APPLICATION)
+
+    def _add(self) -> bool:
+        flags = win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP
+        try:
+            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, (
+                self.hwnd, 0, flags, self.WM_TRAY, self._icon(), "Gaming Clock"))
+            return True
+        except Exception:
+            return False
+
+    def _on_tray(self, hwnd, msg, wparam, lparam) -> int:
+        if lparam in (win32con.WM_LBUTTONUP, win32con.WM_RBUTTONUP):
+            self.show_requested = True
+        return 0
+
+    def _on_taskbar_created(self, hwnd, msg, wparam, lparam) -> int:
+        self._add()
+        return 0
+
+    def remove(self) -> None:
+        if self.hwnd:
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (self.hwnd, 0))
+            except Exception:
+                pass
 
 
 # ── LAN stats page ─────────────────────────────────────────────────────────────

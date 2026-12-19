@@ -22,8 +22,15 @@ A **single-instance mutex** (`GamingClockSingleInstance`) prevents two copies
 running at once.  If you need to restart during development, kill the existing
 pythonw process first.
 
-The window's **X only minimizes** (`_on_close` → `iconify()`); there is no
-in-app way to quit.  End `pythonw.exe` in Task Manager to stop it.
+The app lives in the **tray**: it starts hidden (`root.withdraw()`, no taskbar
+button), a tray click shows it, and the window's X hides it again
+(`_on_close` → `withdraw()`).  There is no in-app way to quit; end
+`pythonw.exe` in Task Manager.  Alerts call `_steal_focus()`, which
+`deiconify()`s the window.
+
+`TrayIcon` (pywin32 `Shell_NotifyIcon`) runs on its own thread with its own
+hidden window and `PumpMessages()` loop.  It never touches tkinter: a click sets
+`show_requested`, which `_poll_tray()` checks every 250 ms on the tk thread.
 
 ---
 

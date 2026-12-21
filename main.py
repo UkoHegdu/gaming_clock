@@ -334,7 +334,8 @@ class GamingClock:
         self.frm_notif = tk.Frame(self.root, bg=BG_NOTIF)
 
         self.lbl_notif = tk.Label(
-            self.frm_notif, text="", font=F_NOTIF, fg=C_WARN, bg=BG_NOTIF
+            self.frm_notif, text="", font=F_NOTIF, fg=C_WARN, bg=BG_NOTIF,
+            wraplength=360, justify="center",   # long text wraps, window keeps its width
         )
         self.lbl_notif.pack(pady=(14, 6))
 
@@ -513,7 +514,7 @@ class GamingClock:
             return
         self._notif_shown = True
         minutes = self.elapsed // 60
-        self.lbl_notif.config(text=f"  {minutes} minutes elapsed — time for a break!  ")
+        self.lbl_notif.config(text=f"Alert! {minutes} minutes non stop PC usage - you need a break!!!")
         self.frm_notif.pack_forget()
         self.frm_notif.pack(fill="x", padx=20, pady=6, after=self.lbl_status)
         self._alert()

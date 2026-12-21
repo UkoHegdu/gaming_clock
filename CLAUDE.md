@@ -62,7 +62,7 @@ pip install psutil pywin32
 | `pcs/<COMPUTERNAME>/` | Per-PC `settings.json` / `gaming_processes.json`, in git. Matched case-insensitively by `_config_path()`; falls back to the files next to `main.py`. |
 | `gaming_processes.json` | Local (gitignored) map of `exe_name → display_name`, used when no `pcs/` entry. |
 | `gaming_data.json` | Local (gitignored) daily totals. Auto-pruned to 5 weeks of history. |
-| `settings.json` | Local (gitignored) settings, used when no `pcs/` entry: `browser_categories`, `stats_server_port`, `auto_update`, `update_check_hours`. |
+| `settings.json` | Local (gitignored) settings, used when no `pcs/` entry: `browser_categories`, `track_other_browsing`, `stats_server_port`, `auto_update`, `update_check_hours`. |
 | `Gaming Clock.vbs` | Silent launcher (`pythonw updater.py`). |
 | `CLAUDE.md` | This file. |
 
@@ -85,7 +85,9 @@ Calls `win32gui.GetForegroundWindow()` → process name via `psutil`:
 
 1. If process name matches an entry in `gaming_processes.json` → `"game:<Name>"`
 2. If process is a browser (`chrome.exe`, `msedge.exe`, `firefox.exe`) →
-   checks window title for keywords → `"youtube"`, `"reddit"`, `"geoguessr"`
+   checks window title for keywords → `"youtube"`, `"reddit"`, `"geoguessr"`;
+   no keyword match and setting `track_other_browsing` → `"web:<Browser>"`
+   (e.g. `"web:Firefox"`, shown as the "Browser" column)
 3. Otherwise → `None` (idle / untracked)
 
 Detection is **debounced**: `_auto_poll` only starts/stops a session if the same
@@ -197,7 +199,7 @@ lbl_status        — "YouTube session running…"  (or away message)
 frm_notif         — hidden until alert fires; contains lbl_notif + Stop/Snooze buttons
 ── divider ──
 THIS WEEK header  + ⚙ Configure button
-frm_week          — day grid: Gaming | YouTube | Reddit columns
+frm_week          — day grid, columns from _week_columns(): Gaming | YouTube | [Reddit] | [Browser]
 Past 4 Weeks ▸    — opens _open_history() Toplevel
 ```
 
@@ -213,8 +215,7 @@ Colors: games = `C_GAME` (cyan), YouTube = `C_YT` (red), Reddit = `C_REDDIT`
    "twitch": ["twitch.tv", "twitch"],
    ```
 2. Add a color mapping in `_update_auto_label()`.
-3. Add a column to `_render_day_rows()` and `_refresh_week()` if you want it
-   in the weekly grid.
+3. Add a column to `_week_columns()` if you want it in the weekly grids.
 
 ## Adding a new tracked game process
 

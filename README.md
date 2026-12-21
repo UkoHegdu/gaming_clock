@@ -45,6 +45,7 @@ Example:
 
 - `browser_categories`: which browser categories to track (`youtube`, `reddit`, `geoguessr`). Omit to track all.
 - `auto_update`: at every start, `updater.py` resets this checkout to `origin/main` (local edits to tracked files are discarded; data files are untracked and kept). While running, the app checks GitHub every `update_check_hours` and restarts itself into the new version when no session is running. Use only on a PC that just runs the app, not on one you develop on.
+- `track_other_browsing`: count time on any other site in a browser as `<Browser>` (e.g. Firefox), in addition to the named categories.
 - `stats_server_port`: serve a read-only stats page at `http://<this-pc>:<port>/` (JSON at `/data.json`). Omit to turn it off. Restart the app after changing it.
 
 Windows Firewall must allow inbound TCP on that port on a **Private** network. If no prompt appears on first start, run in an admin terminal:

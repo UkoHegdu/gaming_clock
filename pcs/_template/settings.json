@@ -1,6 +1,9 @@
 {
-  "browser_categories": ["youtube"],
+  "browser_categories": [
+    "youtube"
+  ],
   "stats_server_port": 8765,
   "auto_update": true,
-  "update_check_hours": 3
+  "update_check_hours": 3,
+  "track_other_browsing": true
 }

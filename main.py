@@ -59,6 +59,7 @@ _DEFAULT_GAME_PROCESSES = {
 }
 
 BROWSER_PROCESSES = {"chrome.exe", "msedge.exe", "firefox.exe"}
+BROWSER_NAMES     = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox"}
 BROWSER_KEYWORDS  = {
     "geoguessr": ["geoguessr"],
     "youtube":   ["youtube"],
@@ -76,6 +77,7 @@ C_GAME    = "#00d4ff"
 C_YT      = "#ff4444"
 C_REDDIT  = "#ff6314"
 C_WARN    = "#ffaa00"
+C_WEB     = "#66dd88"
 
 F_DATE     = ("Segoe UI", 11)
 F_TIMER    = ("Courier New", 46, "bold")
@@ -114,6 +116,7 @@ def save_game_processes(procs: dict[str, str]) -> None:
 # {
 #   "browser_categories": ["youtube"],   # which BROWSER_KEYWORDS to track (default: all)
 #   "stats_server_port": 8765,           # serve a read-only stats page on the LAN (default: off)
+#   "track_other_browsing": true,        # other sites count as "web:<Browser>" (default: off)
 #   "auto_update": true,                 # updater.py resets to origin/main (default: off)
 #   "update_check_hours": 3              # while running, check GitHub this often (default: 3)
 # }
@@ -392,6 +395,9 @@ class GamingClock:
                 for cat, keywords in self.browser_keywords.items():
                     if any(kw in title for kw in keywords):
                         return cat
+                # Any other site: counted per browser, e.g. "web:Firefox".
+                if self.settings.get("track_other_browsing"):
+                    return f"web:{BROWSER_NAMES[proc_name]}"
         except Exception:
             pass
         return None
@@ -429,6 +435,9 @@ class GamingClock:
     def _update_auto_label(self, detected: str | None) -> None:
         if detected and detected.startswith("game:"):
             self.lbl_detected.config(text=f"● {detected[5:]}", fg=C_GAME)
+            return
+        if detected and detected.startswith("web:"):
+            self.lbl_detected.config(text=f"● {detected[4:]}", fg=C_WEB)
             return
         text, color = {
             "youtube":   ("● YouTube",   C_YT),
@@ -474,6 +483,9 @@ class GamingClock:
         if category.startswith("game:"):
             color = C_GAME
             name  = category[5:]
+        elif category.startswith("web:"):
+            color = C_WEB
+            name  = category[4:]
         else:
             color = {"youtube": C_YT, "reddit": C_REDDIT}.get(category, C_GAME)
             name  = {"youtube": "YouTube", "reddit": "Reddit", "geoguessr": "Geoguessr"}.get(category, "Gaming")
@@ -577,25 +589,17 @@ class GamingClock:
     def _render_day_rows(self, frm: tk.Frame, row: int, d: date, is_today: bool) -> int:
         ds      = d.isoformat()
         day_d   = self.data.get(ds, {})
-        g_total = _gaming_total(day_d)
-        y_s     = day_d.get("youtube", 0)
-        r_s     = day_d.get("reddit",  0)
         fg_day  = C_WHITE if is_today else C_DIM
         day_txt = d.strftime("%a %b %d") + ("  ◀" if is_today else "")
         p       = dict(bg=BG)
 
         tk.Label(frm, text=day_txt, font=F_WEEK, fg=fg_day,
                  **p, anchor="w").grid(row=row, column=0, sticky="w", pady=2)
-        tk.Label(frm, text=fmt_duration(g_total), font=F_WEEK,
-                 fg=C_GAME   if g_total else C_DIMMER, **p,
-                 anchor="e").grid(row=row, column=1, sticky="e", pady=2)
-        tk.Label(frm, text=fmt_duration(y_s), font=F_WEEK,
-                 fg=C_YT     if y_s else C_DIMMER, **p,
-                 anchor="e").grid(row=row, column=2, sticky="e", pady=2)
-        if "reddit" in self.browser_keywords:
-            tk.Label(frm, text=fmt_duration(r_s), font=F_WEEK,
-                     fg=C_REDDIT if r_s else C_DIMMER, **p,
-                     anchor="e").grid(row=row, column=3, sticky="e", pady=2)
+        for col, (_, color, secs_of) in enumerate(self._week_columns(), start=1):
+            secs = secs_of(day_d)
+            tk.Label(frm, text=fmt_duration(secs), font=F_WEEK,
+                     fg=color if secs else C_DIMMER, **p,
+                     anchor="e").grid(row=row, column=col, sticky="e", pady=2)
         row += 1
 
         for game_name, secs in _gaming_games(day_d):
@@ -609,21 +613,32 @@ class GamingClock:
 
         return row
 
+    def _week_columns(self) -> list[tuple[str, str, "callable"]]:
+        """(header, color, day_data -> seconds) for the weekly grids."""
+        cols = [
+            ("Gaming",  C_GAME, _gaming_total),
+            ("YouTube", C_YT,   lambda dd: dd.get("youtube", 0)),
+        ]
+        if "reddit" in self.browser_keywords:
+            cols.append(("Reddit", C_REDDIT, lambda dd: dd.get("reddit", 0)))
+        if self.settings.get("track_other_browsing"):
+            cols.append(("Browser", C_WEB,
+                         lambda dd: sum(v for k, v in dd.items() if k.startswith("web:"))))
+        return cols
+
+    def _grid_header(self, frm: tk.Frame, row: int) -> None:
+        p = dict(bg=BG)
+        tk.Label(frm, text="", **p, width=14, anchor="w").grid(row=row, column=0)
+        for col, (title, color, _) in enumerate(self._week_columns(), start=1):
+            tk.Label(frm, text=title, font=F_WEEK_H, fg=color, **p,
+                     width=9, anchor="e").grid(row=row, column=col)
+
     def _refresh_week(self) -> None:
         for w in self.frm_week.winfo_children():
             w.destroy()
 
         today = date.today()
-        p     = dict(bg=BG)
-
-        tk.Label(self.frm_week, text="", **p, width=14, anchor="w").grid(row=0, column=0)
-        tk.Label(self.frm_week, text="Gaming",  font=F_WEEK_H, fg=C_GAME,   **p,
-                 width=9, anchor="e").grid(row=0, column=1)
-        tk.Label(self.frm_week, text="YouTube", font=F_WEEK_H, fg=C_YT,    **p,
-                 width=9, anchor="e").grid(row=0, column=2)
-        if "reddit" in self.browser_keywords:
-            tk.Label(self.frm_week, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
-                     width=9, anchor="e").grid(row=0, column=3)
+        self._grid_header(self.frm_week, 0)
 
         row = 1
         for d in _week_dates():
@@ -647,25 +662,18 @@ class GamingClock:
             week_start = week_dates[0].strftime("%b %d")
             week_end   = week_dates[-1].strftime("%b %d")
             tk.Label(frm, text=f"{week_start} – {week_end}", font=F_WEEK_H,
-                     fg=C_WHITE, **p).grid(row=row, column=0, columnspan=4,
+                     fg=C_WHITE, **p).grid(row=row, column=0, columnspan=5,
                                            sticky="w", pady=(10, 2))
             row += 1
 
-            tk.Label(frm, text="", **p, width=14, anchor="w").grid(row=row, column=0)
-            tk.Label(frm, text="Gaming",  font=F_WEEK_H, fg=C_GAME,   **p,
-                     width=9, anchor="e").grid(row=row, column=1)
-            tk.Label(frm, text="YouTube", font=F_WEEK_H, fg=C_YT,     **p,
-                     width=9, anchor="e").grid(row=row, column=2)
-            if "reddit" in self.browser_keywords:
-                tk.Label(frm, text="Reddit",  font=F_WEEK_H, fg=C_REDDIT, **p,
-                         width=9, anchor="e").grid(row=row, column=3)
+            self._grid_header(frm, row)
             row += 1
 
             for d in week_dates:
                 row = self._render_day_rows(frm, row, d, False)
 
             tk.Frame(frm, height=1, bg="#2a2a4a").grid(
-                row=row, column=0, columnspan=4, sticky="ew", pady=(6, 2))
+                row=row, column=0, columnspan=5, sticky="ew", pady=(6, 2))
             row += 1
 
     # ── Manage games dialog ────────────────────────────────────────────────────
@@ -855,7 +863,11 @@ _CAT_NAMES = {"youtube": "YouTube", "reddit": "Reddit", "geoguessr": "Geoguessr"
 
 
 def _cat_name(cat: str) -> str:
-    return cat[5:] if cat.startswith("game:") else _CAT_NAMES.get(cat, cat)
+    if cat.startswith("game:"):
+        return cat[5:]
+    if cat.startswith("web:"):
+        return f"{cat[4:]} (other sites)"
+    return _CAT_NAMES.get(cat, cat)
 
 
 def render_stats_html(data: dict, live: tuple) -> str:
